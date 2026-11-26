@@ -1,0 +1,105 @@
+name: Build Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Build Smart Garments Academy Android APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Accept Android SDK Licenses
+        run: |
+          if [ -n "$ANDROID_HOME" ] && [ -x "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" ]; then
+            yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          fi
+
+      - name: Install Dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Build Production Web Bundle
+        run: npm run build
+
+      - name: Ensure Capacitor Config Exists
+        run: |
+          if [ ! -f "capacitor.config.json" ] && [ ! -f "capacitor.config.ts" ]; then
+            printf '%s\n' '{"appId":"com.smartgarments.sampleroom","appName":"Smart Garments Academy","webDir":"dist","server":{"androidScheme":"https"},"android":{"backgroundColor":"#0f172a","allowMixedContent":true}}' > capacitor.config.json
+          fi
+
+      - name: Install Capacitor Android Tooling
+        run: npm install --legacy-peer-deps @capacitor/core@^7.0.0 @capacitor/cli@^7.0.0 @capacitor/android@^7.0.0
+
+      - name: Add & Sync Android Project
+        run: |
+          if [ ! -d "android" ]; then
+            npx cap add android
+          fi
+          npx cap sync android
+
+      - name: Fix Android Status Bar Safe Area in styles.xml
+        run: |
+          node -e '
+            const fs = require("fs");
+            const p = "android/app/src/main/res/values/styles.xml";
+            if (fs.existsSync(p)) {
+              let xml = fs.readFileSync(p, "utf8");
+              if (!xml.includes("fitsSystemWindows")) {
+                xml = xml.replace(
+                  /<style name="AppTheme\.NoActionBar"[^>]*>/,
+                  "$&\n        <item name=\"android:fitsSystemWindows\">true</item>\n        <item name=\"android:statusBarColor\">#0f172a</item>\n        <item name=\"android:windowOptOutEdgeToEdgeEnforcement\">true</item>"
+                );
+                fs.writeFileSync(p, xml);
+              }
+            }
+          '
+
+      - name: Configure Gradle Memory & Permissions
+        run: |
+          chmod +x android/gradlew
+          echo "org.gradle.jvmargs=-Xmx3072m -Dfile.encoding=UTF-8" >> android/gradle.properties
+
+      - name: Build Debug APK
+        working-directory: android
+        run: ./gradlew assembleDebug --no-daemon
+
+      - name: Prepare Direct APK File
+        run: cp android/app/build/outputs/apk/debug/app-debug.apk SmartGarmentsAcademy-Android.apk
+
+      - name: Publish Direct .APK to GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view latest-apk >/dev/null 2>&1; then
+            gh release upload latest-apk SmartGarmentsAcademy-Android.apk --clobber
+          else
+            gh release create latest-apk SmartGarmentsAcademy-Android.apk --title "Smart Garments Academy Android APK" --notes "Smart Garments Academy Android .apk (Developer: আসাদুল ইসলাম)"
+          fi
+
+      - name: Upload APK Artifact Backup
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartGarmentsAcademy-Android-APK
+          path: SmartGarmentsAcademy-Android.apk
+          retention-days: 30
